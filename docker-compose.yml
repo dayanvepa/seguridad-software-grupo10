@@ -2,7 +2,7 @@
 # Uso:  docker compose up --build
 # Borrar datos y empezar de cero:  docker compose down -v
 
-name: seguridad-software
+name: seguridad-software-grupo10
 
 services:
   db:
