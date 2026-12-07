@@ -1,0 +1,119 @@
+# Plantilla del proyecto - Seguridad en Software (HealthSync)
+# Uso:  docker compose up --build
+# Borrar datos y empezar de cero:  docker compose down -v
+
+name: seguridad-software
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+    ports:
+      - "3306:3306"
+    volumes:
+      - db-datos:/var/lib/mysql
+      # Los .sql de esta carpeta se ejecutan SOLO al crear el volumen por primera vez.
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  mailpit:
+    # Servidor de correo de pruebas: captura todos los correos que envía la aplicación.
+    image: axllent/mailpit:v1.31.1
+    ports:
+      - "8025:8025"
+    restart: unless-stopped
+
+  mock-api:
+    # Simulador de la API externa del caso.
+    build: ./mock-api
+    restart: unless-stopped
+
+  seed:
+    # Se ejecuta una vez: crea el administrador, cuentas de prueba y datos semilla de HealthSync.
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.seed"]
+    env_file: .env
+    environment:
+      DB_HOST: db
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file: .env
+    environment:
+      DB_HOST: db
+      SMTP_HOST: mailpit
+      UPLOAD_DIR: /app/uploads/tarjetas
+    volumes:
+      - backend-uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+      mock-api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/salud', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    # Bot de validación de profesionales en C++ (cada minuto).
+    build: ./worker
+    environment:
+      BACKEND_URL: http://backend:8000
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      WORKER_MODE: validador
+      WORKER_INTERVAL_SECONDS: ${WORKER_INTERVAL_SECONDS:-60}
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-alertas:
+    # Robot de monitoreo de alertas de salud en C++ (cada segundo).
+    build: ./worker
+    environment:
+      BACKEND_URL: http://backend:8000
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      WORKER_MODE: alertas
+      WORKER_INTERVAL_SECONDS: 1
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    # Sirve la SPA (Vue) y redirige /api al backend.
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-datos:
+  backend-uploads:
